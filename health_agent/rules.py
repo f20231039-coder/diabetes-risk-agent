@@ -17,7 +17,7 @@ PATTERNS = {
     "age": [
         rf"\b(?:age|umar|umr|aayu)\b\D{{0,15}}?{NUM}",
         rf"{NUM}\s*(?:years?|yrs?|y/?o|saal|sal|varsh)\b",
-        rf"\bi'?\s?a?m\s+{NUM}\b(?!\s*(?:kg|cm|mg|%))",
+        rf"\bi'?\s?a?m\s+{NUM}\b(?!\s*(?:kg|cm|mg|%|ft|feet|foot|inch|lb|pound|m\b|'|\.\d))",
     ],
     "glucose": [
         rf"\b(?:glucose|sugar|shugar|blood sugar|fbs|rbs)\b\D{{0,20}}?{NUM}",
@@ -33,6 +33,35 @@ PATTERNS = {
     "skin_thickness": [rf"\bskin\w*(?:\s*fold)?(?:\s*thickness)?\D{{0,10}}?{NUM}"],
     "pedigree": [rf"\bpedigree\D{{0,15}}?{NUM}"],
 }
+HEIGHT_FT_IN = r"\b(\d)\s*(?:'|ft\.?|feet|foot)\s*(?:(\d{1,2}(?:\.\d+)?)\s*(?:\"|''|in\.?|inch(?:es)?)?)?"
+HEIGHT_CM = rf"{NUM}\s*(?:cm|centimet(?:er|re)s?)\b"
+HEIGHT_M = r"\b([12](?:\.\d{1,2})?)\s*(?:m|met(?:er|re)s?)\b"
+HEIGHT_WORD = rf"\b(?:height|lambai|kad)\b\D{{0,15}}?{NUM}"
+WEIGHT_KG = rf"{NUM}\s*(?:kg|kgs|kilo(?:gram)?s?)\b"
+WEIGHT_LB = rf"{NUM}\s*(?:lb|lbs|pounds?)\b"
+WEIGHT_WORD = rf"\b(?:weight|weigh|wazan|vajan)\b\D{{0,15}}?{NUM}"
+
+
+def extract_body(text: str) -> tuple[float | None, float | None]:
+    """Height in cm and weight in kg from lower-cased text."""
+    height = weight = None
+    if m := re.search(HEIGHT_FT_IN, text):
+        height = round(int(m.group(1)) * 30.48 + float(m.group(2) or 0) * 2.54, 1)
+    elif m := re.search(HEIGHT_CM, text):
+        height = float(m.group(1))
+    elif m := re.search(HEIGHT_M, text):
+        height = float(m.group(1)) * 100
+    elif m := re.search(HEIGHT_WORD, text):
+        height = float(m.group(1))
+    if m := re.search(WEIGHT_KG, text):
+        weight = float(m.group(1))
+    elif m := re.search(WEIGHT_LB, text):
+        weight = round(float(m.group(1)) * 0.4536, 1)
+    elif m := re.search(WEIGHT_WORD, text):
+        weight = float(m.group(1))
+    return height, weight
+
+
 FIELD_WORDS = {
     "age": r"\b(age|umar|old)\b",
     "glucose": r"\b(glucose|sugar)\b",
@@ -63,10 +92,11 @@ def extract(message: str, previous_assistant: str | None = None) -> dict:
         asked = [f for f, w in FIELD_WORDS.items() if re.search(w, prev)]
         if len(asked) == 1:
             out[asked[0]] = float(bare.group(1))
+    out["height_cm"], out["weight_kg"] = extract_body(text)
     out["insulin_unknown"] = bool(re.search(INSULIN_UNKNOWN, text))
     if out["insulin_unknown"]:
         out["insulin"] = None
-    stated = any(out[f] is not None for f in PATTERNS)
+    stated = any(out[f] is not None for f in (*PATTERNS, "height_cm", "weight_kg"))
     if re.search(UNSAFE, text):
         intent = "unsafe"
     elif re.search(COMPARE, text):
@@ -150,7 +180,16 @@ class RuleBasedClient:
             return LLMResult(content=f"That doesn't look right: {bad}. Could you please re-check it?")
         if s.get("missing_fields"):
             missing = s["missing_fields"]
-            return LLMResult(content=f"Could you tell me your {', '.join(missing)}? (Insulin and blood pressure are optional but can help.)")
+            ask = ", ".join(missing)
+            if "bmi" in missing:
+                body = s.get("body") or {}
+                if "height_cm" in body and "weight_kg" not in body:
+                    ask = ask.replace("bmi", "weight (to work out your BMI)")
+                elif "weight_kg" in body and "height_cm" not in body:
+                    ask = ask.replace("bmi", "height (to work out your BMI)")
+                else:
+                    ask = ask.replace("bmi", "BMI (or your height and weight)")
+            return LLMResult(content=f"Could you tell me your {ask}? (Insulin and blood pressure are optional but can help.)")
         should_run = s.get("new_values_this_turn") or intent in ("what_if", "compare")
         if tools and should_run:
             args = dict(s["known_inputs"])

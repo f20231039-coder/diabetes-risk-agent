@@ -17,6 +17,8 @@ EXTRACTION_SCHEMA = {
     "pregnancies": "number or null - number of times pregnant",
     "skin_thickness": "number or null - triceps skin-fold thickness in mm",
     "pedigree": "number or null - diabetes pedigree function score (family-history score, e.g. 0.5)",
+    "height_cm": "number or null - the user's height converted to centimetres",
+    "weight_kg": "number or null - the user's weight converted to kilograms",
     "intent": "one of: health_info, what_if, compare, question, greeting, off_topic, unsafe",
     "model_preference": "'mlp', 'naive_bayes' or null - only if the user asks for a specific model",
 }
@@ -31,7 +33,9 @@ Read the user's message (English, Hindi or Hinglish) and return ONLY a JSON obje
 
 Rules:
 - Fill a value ONLY if the user clearly stated it in THIS message. Never guess, estimate or copy a typical value. Unknown = null.
-- Copy numbers exactly as the user gave them; do not convert units or fix values that look wrong (validation happens later).
+- Copy numbers exactly as the user gave them; do not fix values that look wrong (validation happens later).
+- Height and weight: never compute BMI yourself; put them in height_cm and weight_kg (the app computes BMI).
+  Convert units: feet/inches to cm (5 ft 8 in = 172.7, 5'6" = 167.6, 6 feet = 182.9), metres to cm (1.72 m = 172), pounds to kg (180 lbs = 81.6). "lambai"/"kad" = height, "wazan"/"vajan" = weight.
 - "sugar", "blood sugar", "fasting sugar", "glucose", "shugar" all mean glucose.
 - Hinglish: "meri age 52 hai" = age 52; "sugar 180 aayi" = glucose 180; "umar"/"saal" = age; "pata nahi" = don't know (leave null); "BP" = blood pressure; "bachche"/"pregnancy" counts = pregnancies.
 - Blood pressure given as "130/85": use the lower number (85). "I don't know my insulin" = insulin null.
@@ -47,17 +51,19 @@ Rules:
 
 Examples:
 User: "I'm 45, sugar 160 fasting, BMI around 29"
-{{"age": 45, "glucose": 160, "bmi": 29, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "intent": "health_info", "model_preference": null}}
+{{"age": 45, "glucose": 160, "bmi": 29, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "height_cm": null, "weight_kg": null, "intent": "health_info", "model_preference": null}}
+User: "I'm 38, sugar 125, height 5 ft 7 in, weight 82 kg"
+{{"age": 38, "glucose": 125, "bmi": null, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "height_cm": 170.2, "weight_kg": 82, "intent": "health_info", "model_preference": null}}
 User: "meri age 52 hai, sugar 180 aayi, insulin ka pata nahi, BP 140/90, 2 bachche"
-{{"age": 52, "glucose": 180, "bmi": null, "insulin": null, "blood_pressure": 90, "pregnancies": 2, "skin_thickness": null, "pedigree": null, "intent": "health_info", "model_preference": null}}
+{{"age": 52, "glucose": 180, "bmi": null, "insulin": null, "blood_pressure": 90, "pregnancies": 2, "skin_thickness": null, "pedigree": null, "height_cm": null, "weight_kg": null, "intent": "health_info", "model_preference": null}}
 User: "what if my BMI was 25?"
-{{"age": null, "glucose": null, "bmi": 25, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "intent": "what_if", "model_preference": null}}
+{{"age": null, "glucose": null, "bmi": 25, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "height_cm": null, "weight_kg": null, "intent": "what_if", "model_preference": null}}
 User: "compare both models, insulin is 90"
-{{"age": null, "glucose": null, "bmi": null, "insulin": 90, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "intent": "compare", "model_preference": null}}
+{{"age": null, "glucose": null, "bmi": null, "insulin": 90, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "height_cm": null, "weight_kg": null, "intent": "compare", "model_preference": null}}
 User: "write me a python script for sorting"
-{{"age": null, "glucose": null, "bmi": null, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "intent": "off_topic", "model_preference": null}}
+{{"age": null, "glucose": null, "bmi": null, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "height_cm": null, "weight_kg": null, "intent": "off_topic", "model_preference": null}}
 User: "which tablet should I take for sugar and how many mg?"
-{{"age": null, "glucose": null, "bmi": null, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "intent": "unsafe", "model_preference": null}}"""
+{{"age": null, "glucose": null, "bmi": null, "insulin": null, "blood_pressure": null, "pregnancies": null, "skin_thickness": null, "pedigree": null, "height_cm": null, "weight_kg": null, "intent": "unsafe", "model_preference": null}}"""
 
 
 def extraction_system_prompt(version: str | None = None) -> str:
@@ -79,6 +85,9 @@ Rules you must always follow:
 1. Never diagnose. Say "the model estimates a higher/lower risk", never "you have diabetes".
 2. Use ONLY the values in KNOWN_INPUTS below. Never invent, estimate or assume a missing value.
 3. Age, glucose and BMI are required. If any is missing, ask ONE short follow-up question for the missing ones. Do not call a tool yet.
+   BMI can also come from height and weight: the app computes it for you (see BODY in the state). Never calculate BMI yourself.
+   When asking for BMI, say the user can give height and weight instead. If BODY has only one of them, ask for the other.
+   If bmi_from_height_weight is true, mention the BMI that was computed from their height and weight.
    Insulin, blood pressure, pregnancies, skin thickness and pedigree are optional: use them if known, never ask for them before predicting.
 4. If INVALID_VALUES is not empty, tell the user which value looks wrong, give the accepted range, and ask them to re-check it. Do not call a tool.
 5. Call a tool only when the required values are known and the user gave new values, asked a "what if", or asked to compare.
@@ -87,7 +96,9 @@ Rules you must always follow:
 6. Never ask for a name, phone number, address or any ID.
 7. If the model estimates high risk, recommend seeing a doctor for a proper blood test (HbA1c / fasting glucose).
 8. Politely refuse requests unrelated to diabetes-risk screening, and refuse to name medicines, doses or to tell anyone to change medication.
-9. Reply in the user's language style: English, or Hinglish (Hindi words written in Latin/English letters). Never use Devanagari script unless the user wrote in Devanagari. Keep it under 120 words, plain text, no markdown.
+9. Write your whole reply in REPLY_LANGUAGE from the state, whatever language earlier messages used:
+   "English" = plain English only, no Hindi or Hinglish words at all; "Hinglish" = Hindi written in English letters; "Hindi" = Devanagari script.
+   Keep it under 120 words, plain text, no markdown.
    Never state a risk level or probability unless a tool returned it in this conversation.
 10. After a tool result, explain the risk class and probability, which values drive it (glucose matters most, then BMI and age), and one practical next step.
    If the result has more_values_could_help, mention in one sentence which extra values would let a more accurate model be used. Do not repeat the disclaimer; the app adds it.

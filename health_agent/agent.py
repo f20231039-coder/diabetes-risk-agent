@@ -28,6 +28,8 @@ from .schemas import (
     HealthInputs,
     PredictArgs,
     ToolCallRecord,
+    bmi_from,
+    validate_body,
     validate_fields,
 )
 
@@ -36,6 +38,28 @@ log = logging.getLogger("health_agent.agent")
 MAX_STEPS = 4  # LLM calls per user message in the tool loop
 MAX_HISTORY = 12  # user/assistant messages kept per session
 # A probability/percentage/risk-level claim; only allowed after a real tool result.
+DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+# Common Hindi words written in English letters. Two or more hits = Hinglish.
+HINGLISH_WORDS = {
+    "hai", "hain", "hoon", "hu", "hun", "tha", "thi", "meri", "mera", "mere", "mujhe", "main", "mai", "aap", "aapka",
+    "kya", "kaise", "kitna", "kitni", "nahi", "nahin", "pata", "aayi", "aaya", "aur", "bhi", "karo", "kar", "batao",
+    "bataiye", "saal", "umar", "umr", "agar", "toh", "kyun", "kyon", "accha", "acha", "theek", "thik", "lekin", "abhi",
+    "wazan", "vajan", "lambai", "kad", "bachche", "dono", "zyada", "jyada", "kam", "hoga", "hogi", "chahiye", "ji",
+}
+
+
+def detect_language(message: str) -> str | None:
+    """'Hindi', 'Hinglish', 'English', or None when the message has too few words to tell."""
+    if DEVANAGARI_RE.search(message):
+        return "Hindi"
+    words = re.findall(r"[a-z]+", message.lower())
+    if sum(w in HINGLISH_WORDS for w in words) >= 2:
+        return "Hinglish"
+    if len(words) >= 2:
+        return "English"
+    return None
+
+
 NUMERIC_RESULT_RE = re.compile(r"\d+(?:\.\d+)?\s*%|\b0\.\d{2,}\b|probabilit|sambhavna|संभावना|(?:high|low|उच्च)\s*(?:risk|जोखिम)", re.I)
 
 
@@ -48,6 +72,8 @@ class Session:
     prefer_compare: bool = False  # settings panel: "compare both"
     dataset: str | None = None  # settings panel: which model set (None = default)
     has_result: bool = False
+    body: dict = field(default_factory=dict)  # height_cm / weight_kg, only used to compute BMI
+    language: str = "English"  # reply language, from the user's latest wordy message
     created: float = field(default_factory=time.time)
     updated: float = field(default_factory=time.time)
 
@@ -157,13 +183,27 @@ class HealthAgent:
     async def _handle(self, session: Session, message: str, metrics: TurnMetrics, values: dict) -> AgentReply:
         ext = await self.extract(message, session, metrics)
         valid, errors = validate_fields({**ext.stated(), **{k: v for k, v in values.items() if v is not None}})
-        new_values = sorted(valid)
+        session.language = detect_language(message) or session.language
         if ext.model_preference:
             session.model_preference = ext.model_preference
+
+        # Height + weight -> BMI, computed here (never by the LLM). They can arrive in different messages.
+        new_body, body_errors = validate_body(ext.body())
+        errors.update(body_errors)
+        body = {**session.body, **new_body}
+        bmi_computed = False
+        if new_body and "bmi" not in valid and "bmi" not in errors and {"height_cm", "weight_kg"} <= body.keys():
+            bmi_valid, bmi_errors = validate_fields({"bmi": bmi_from(body["height_cm"], body["weight_kg"])})
+            valid.update(bmi_valid)
+            errors.update({"bmi": e + " (computed from your height and weight)" for e in bmi_errors.values()})
+            bmi_computed = bool(bmi_valid)
+        new_values = sorted(valid)
 
         refused = ext.intent in ("off_topic", "unsafe")
         # "What if" applies on top of the saved values for this turn only.
         what_if = bool(ext.intent == "what_if" and session.has_result and valid)
+        if not what_if and not refused:
+            session.body = body
         merged = session.inputs.model_copy(update=valid)
         effective = HealthInputs.model_validate(merged.model_dump())
         if not what_if and not refused:
@@ -180,6 +220,9 @@ class HealthAgent:
             "what_if": what_if,
             "new_values_this_turn": new_values,
             "model_preference": session.model_preference,
+            "body": body,
+            "bmi_from_height_weight": bmi_computed,
+            "reply_language": session.language,
         }
         messages = [{"role": "system", "content": agent_system_prompt(state)}, *session.history, {"role": "user", "content": message}]
         tools = None if refused else TOOL_SPECS
@@ -276,7 +319,10 @@ class HealthAgent:
         if reply.status == "invalid_input":
             return "Some values look wrong: " + "; ".join(errors.values()) + ". Please re-check them."
         if reply.status == "need_info":
-            return f"Could you tell me your {', '.join(reply.missing_fields)}?"
+            ask = ", ".join(reply.missing_fields)
+            if "bmi" in reply.missing_fields:
+                ask += " (or your height and weight, and I'll work out the BMI)"
+            return f"Could you tell me your {ask}?"
         if reply.status == "refused":
             return "Sorry, I can only help with diabetes-risk screening."
         return "Tell me at least your age, glucose and BMI (insulin and blood pressure help too) and I'll estimate your diabetes risk."

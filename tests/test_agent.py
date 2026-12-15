@@ -148,3 +148,62 @@ def test_what_if_memory_with_rule_baseline():
     assert r2.status == "result" and r2.what_if
     assert r2.inputs_used.bmi == 25 and r2.inputs_used.glucose == 160 and r2.inputs_used.age == 45
     assert s.inputs.bmi == 29  # hypothetical change is not saved
+
+
+def test_bmi_computed_from_height_and_weight():
+    llm = ScriptedLLM([{"age": 40, "glucose": 130, "height_cm": 170, "weight_kg": 80, "intent": "health_info"}], [call("predict_diabetes_risk", age=40, glucose=130, bmi=27.7)])
+    s = Session()
+    reply, _ = run(HealthAgent(llm), s, "I'm 40, sugar 130, 170 cm and 80 kg")
+    assert reply.status == "result"
+    assert s.inputs.bmi == 27.7
+    assert reply.tool_calls[0].ok
+
+
+def test_height_and_weight_across_messages_with_rule_baseline():
+    agent, s = HealthAgent(RuleBasedClient()), Session()
+    r1, _ = run(agent, s, "I am 35 years old, sugar 110")
+    assert r1.status == "need_info" and "height and weight" in r1.explanation
+    r2, _ = run(agent, s, "my height is 5 feet 6 inches")
+    assert r2.status == "need_info" and "weight" in r2.explanation
+    r3, _ = run(agent, s, "weight 70 kg")
+    assert r3.status == "result"
+    assert s.inputs.bmi == 24.9  # 70 / 1.676^2
+
+
+def test_stated_bmi_wins_over_height_and_weight():
+    llm = ScriptedLLM([{"age": 40, "glucose": 130, "bmi": 31, "height_cm": 170, "weight_kg": 80, "intent": "health_info"}], [LLMResult(content="ok")])
+    s = Session()
+    run(HealthAgent(llm), s, "x")
+    assert s.inputs.bmi == 31
+
+
+def test_impossible_height_is_flagged_not_used():
+    llm = ScriptedLLM([{"age": 40, "glucose": 130, "height_cm": 900, "weight_kg": 80, "intent": "health_info"}], [LLMResult(content="ok")])
+    s = Session()
+    reply, _ = run(HealthAgent(llm), s, "x")
+    assert reply.status == "invalid_input" and "height_cm" in reply.invalid_fields
+    assert s.inputs.bmi is None
+
+
+def test_reply_language_follows_latest_message():
+    from health_agent.agent import detect_language
+
+    assert detect_language("I am 45 and my sugar is 140") == "English"
+    assert detect_language("meri age 52 hai, sugar 180 aayi") == "Hinglish"
+    assert detect_language("मेरी उम्र 50 है") == "Hindi"
+    assert detect_language("29") is None
+
+    seen = []
+
+    class Capture(ScriptedLLM):
+        async def chat(self, messages, tools=None, json_mode=False):
+            if not json_mode:
+                seen.append(json.loads(messages[0]["content"].split("STATE_JSON:", 1)[1])["reply_language"])
+            return await super().chat(messages, tools, json_mode)
+
+    llm = Capture([{"intent": "health_info", "age": 52}, {"intent": "health_info", "glucose": 180}, {"intent": "health_info", "bmi": 29}], [])
+    s, agent = Session(), HealthAgent(llm)
+    run(agent, s, "meri age 52 hai bhai")
+    run(agent, s, "my sugar is 180")
+    run(agent, s, "29")  # too short to tell: keeps the last language
+    assert seen == ["Hinglish", "English", "English"]

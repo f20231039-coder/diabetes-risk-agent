@@ -22,7 +22,13 @@ RANGES = {
     "pedigree": (0.05, 3.0),  # diabetes pedigree function
 }
 
-DISCLAIMER = "Educational demo, not medical advice. Consult a doctor."
+# Height and weight are not model inputs; they are only used to compute BMI.
+BODY_RANGES = {
+    "height_cm": (50, 250),
+    "weight_kg": (2, 300),
+}
+
+DISCLAIMER ="Educational demo, not medical advice. Consult a doctor."
 
 Intent = Literal["health_info", "what_if", "compare", "question", "greeting", "off_topic", "unsafe"]
 ModelChoice = Literal["mlp", "naive_bayes"]
@@ -42,11 +48,43 @@ class Extraction(BaseModel):
     pregnancies: float | None = None
     skin_thickness: float | None = None
     pedigree: float | None = None
+    height_cm: float | None = None
+    weight_kg: float | None = None
     intent: Intent = "health_info"
     model_preference: ModelChoice | None = None
 
     def stated(self) -> dict[str, float]:
         return {f: getattr(self, f) for f in FIELDS if getattr(self, f) is not None}
+
+    def body(self) -> dict[str, float]:
+        """Height (cm) and weight (kg) stated in this message, with obvious unit slips fixed."""
+        out: dict[str, float] = {}
+        h, w = self.height_cm, self.weight_kg
+        if h is not None and h > 0:
+            if h < 3:  # metres, e.g. 1.72
+                h *= 100
+            elif h < 9:  # feet, e.g. 5.5 (5'6")
+                h *= 30.48
+            out["height_cm"] = round(h, 1)
+        if w is not None and w > 0:
+            out["weight_kg"] = round(w, 1)
+        return out
+
+
+def bmi_from(height_cm: float, weight_kg: float) -> float:
+    return round(weight_kg / (height_cm / 100) ** 2, 1)
+
+
+def validate_body(values: dict[str, float]) -> tuple[dict[str, float], dict[str, str]]:
+    valid: dict[str, float] = {}
+    errors: dict[str, str] = {}
+    for name, value in values.items():
+        lo, hi = BODY_RANGES[name]
+        if lo <= value <= hi:
+            valid[name] = value
+        else:
+            errors[name] = f"{name}={value:g} is outside the accepted range {lo}-{hi}"
+    return valid, errors
 
 
 def _range(name: str):
