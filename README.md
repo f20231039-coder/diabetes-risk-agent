@@ -1,8 +1,10 @@
 # Diabetes Risk Health-Check Agent
 
-A chat assistant that estimates diabetes risk. You describe your age, blood sugar and BMI in plain English or Hinglish (for example *"meri age 45 hai, fasting sugar 160 aayi, BMI 29"*). An LLM pulls the values into a strict schema, calls a trained machine-learning model as a tool, and explains the result. It remembers the conversation, so you can ask *"what if my BMI was 25?"*.
+A chat assistant that estimates diabetes risk. You describe your age, blood sugar and BMI (or just your height and weight) in plain English or Hinglish (for example *"meri age 45 hai, fasting sugar 160 aayi, BMI 29"*). An LLM pulls the values into a strict schema, calls a trained machine-learning model as a tool, and explains the result. It remembers the conversation, so you can ask *"what if my BMI was 25?"*.
 
 **Live demo:** https://diabetes-risk-agent.onrender.com
+
+**Demo video (45 s):** [docs/demo.mp4](docs/demo.mp4): BMI worked out from height and weight, a "what if", both models compared, and a Hinglish chat.
 
 > Educational demo, not medical advice. Consult a doctor.
 
@@ -107,7 +109,7 @@ On every push, CI runs the tests, the offline evaluation, and a Docker build wit
    - **Health check path:** `/health`
 3. Add environment variables: `GEMINI_API_KEY` (your key), `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.5-flash-lite`, and optionally `ADMIN_TOKEN`.
 
-Free services sleep when idle, so the first visit after a while takes about a minute to wake up. Sessions and stats are kept in memory, so they reset on restart. The `Dockerfile` runs the same app on any Docker host: `docker build -t diabetes-agent . && docker run -p 7860:7860 -e GEMINI_API_KEY=... diabetes-agent`.
+Free services sleep when idle, so the first visit after a while takes about a minute to wake up. A free uptime monitor that opens `/health` every 5 minutes keeps it awake. Sessions and stats are kept in memory, so they reset on restart. The `Dockerfile` runs the same app on any Docker host: `docker build -t diabetes-agent . && docker run -p 7860:7860 -e GEMINI_API_KEY=... diabetes-agent`.
 
 ## Project structure
 
@@ -119,6 +121,7 @@ models/         trained model versions and the registry of live versions
 data/           training data (Pima, NHANES, Kaggle)
 evals/          evaluation cases and runner
 tests/          test suite
+docs/           demo video
 legacy/         the original Naive Bayes / MLP project this grew from (see legacy/README.md)
 ```
 
