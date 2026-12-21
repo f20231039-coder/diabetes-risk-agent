@@ -90,7 +90,7 @@ Variables can also go in a local `.env` file, which is git-ignored.
 
 ```bash
 pip install -r requirements.txt pytest
-pytest -q tests                                   # 50 tests
+pytest -q tests                                   # 55 tests
 python evals/run.py --provider rules              # evaluation, offline
 python evals/run.py --provider gemini             # evaluation with the LLM
 python -m health_agent.training --dataset nhanes  # retrain a model set
